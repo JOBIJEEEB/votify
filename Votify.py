@@ -1,519 +1,469 @@
 import tkinter as tk
-from tkinter import messagebox
+from tkinter import messagebox, ttk, filedialog
 from PIL import Image, ImageTk
 import sqlite3
+import hashlib
+import csv
+import datetime
 
-DB_FILE = "votify.db"
+try:
+    from reportlab.lib.pagesizes import letter
+    from reportlab.pdfgen import canvas as pdf_canvas
+    HAS_PDF = True
+except ImportError:
+    HAS_PDF = False
+
+DB_FILE = "votify_polling.db"
 
 class Votify:
     def __init__(self, root):
         self.root = root
-        self.root.title("Votify")
+        self.root.title("Votify Enterprise")
+        self.root.geometry("1280x720") 
         self.root.resizable(False, False)
         
-        self.current_voter_id = None
-        self.current_voter_name = None
+        self.current_user = None 
+        
+        self.colors = {
+            "primary": "#771E1E",       
+            "secondary": "#333333",     
+            "bg": "#f4f4f9",
+            "surface": "#ffffff",
+            "text": "#333333",
+            "success": "#27ae60",
+            "danger": "#c0392b",
+            "charts": ["#3498db", "#e67e22", "#9b59b6", "#2ecc71", "#f1c40f"]
+        }
+        
+        self.fonts = {
+            "h1": ("Montserrat", 24, "bold"),
+            "h2": ("Montserrat", 18, "bold"),
+            "h3": ("Montserrat", 12, "bold"),
+            "body": ("Arial", 10),
+            "small": ("Arial", 9)
+        }
 
-        self.center_window(self.root, 1280, 720)
+        self.style = ttk.Style()
+        self.style.theme_use("clam")
+        self.style.configure("Treeview", font=self.fonts["body"], rowheight=30)
+        self.style.configure("Treeview.Heading", font=self.fonts["h3"], background="#eeeeee")
+
         self.load_assets()
-        
         self.initialize_database()
-        
-        self.setup_ui()
+        self.setup_landing_ui()
+
+    def create_input(self, parent, label_text, is_password=False):
+        tk.Label(parent, text=label_text, font=("Arial", 10, "bold"), bg="white", fg="#333").pack(anchor="w", padx=40, pady=(10, 5))
+        entry = tk.Entry(parent, font=("Arial", 11), bg="#f0f0f0", relief="sunken")
+        if is_password: entry.config(show="•")
+        entry.pack(fill="x", padx=40, ipady=5)
+        return entry
+
+    def create_btn(self, parent, text, cmd, bg=None, fg="white"):
+        if not bg: bg = self.colors["primary"]
+        btn = tk.Button(parent, text=text, font=("Montserrat", 11, "bold"), bg=bg, fg=fg, 
+                        relief="flat", cursor="hand2", command=cmd)
+        btn.pack(fill="x", padx=40, pady=15, ipady=5)
+        return btn
+
+    def hash_password(self, password):
+        return hashlib.sha256(password.encode()).hexdigest()
 
     def create_connection(self):
-        """Create database connection"""
         try:
             conn = sqlite3.connect(DB_FILE)
             conn.row_factory = sqlite3.Row
             return conn
-        except sqlite3.Error as e:
-            messagebox.showerror("Database Error", f"Failed to connect:\n{e}")
-            return None
+        except sqlite3.Error: return None
 
     def initialize_database(self):
-        """Initialize tables"""
         conn = self.create_connection()
         if not conn: return
-
         try:
-            cursor = conn.cursor()
-            
-            # voters
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS voters (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    student_id TEXT UNIQUE NOT NULL,
-                    name TEXT NOT NULL,
-                    section TEXT NOT NULL,
-                    password TEXT NOT NULL,
-                    has_voted INTEGER DEFAULT 0
-                )
-            """)
-
-            # candidates
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS candidates (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    name TEXT NOT NULL,
-                    position TEXT NOT NULL,
-                    year_level TEXT NOT NULL
-                )
-            """)
-
-            # votes
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS votes (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    voter_id INTEGER,
-                    candidate_id INTEGER,
-                    position TEXT,
-                    FOREIGN KEY(voter_id) REFERENCES voters(id),
-                    FOREIGN KEY(candidate_id) REFERENCES candidates(id)
-                )
-            """)
-            
+            cur = conn.cursor()
+            cur.execute("""CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, student_id TEXT UNIQUE, name TEXT, section TEXT, password_hash TEXT, is_approved INTEGER DEFAULT 0, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
+            cur.execute("""CREATE TABLE IF NOT EXISTS surveys (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, description TEXT, is_active INTEGER DEFAULT 1, created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)""")
+            cur.execute("""CREATE TABLE IF NOT EXISTS questions (id INTEGER PRIMARY KEY AUTOINCREMENT, survey_id INTEGER, question_text TEXT, question_type TEXT, FOREIGN KEY(survey_id) REFERENCES surveys(id) ON DELETE CASCADE)""")
+            cur.execute("""CREATE TABLE IF NOT EXISTS options (id INTEGER PRIMARY KEY AUTOINCREMENT, question_id INTEGER, option_text TEXT, FOREIGN KEY(question_id) REFERENCES questions(id) ON DELETE CASCADE)""")
+            cur.execute("""CREATE TABLE IF NOT EXISTS responses (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, survey_id INTEGER, question_id INTEGER, option_id INTEGER, response_text TEXT, FOREIGN KEY(user_id) REFERENCES users(id), FOREIGN KEY(survey_id) REFERENCES surveys(id), FOREIGN KEY(question_id) REFERENCES questions(id))""")
             conn.commit()
-        except sqlite3.Error as e:
-            messagebox.showerror("Database Error", f"Failed to init DB:\n{e}")
-        finally:
-            conn.close()
-
-    def center_window(self, window, w, h):
-        x = int((self.root.winfo_screenwidth() / 2) - (w / 2))
-        y = int((self.root.winfo_screenheight() / 2) - (h / 2))
-        window.geometry(f"{w}x{h}+{x}+{y}")
-
-    def create_input(self, window, label, is_password=False):
-        tk.Label(window, text=label, font=("Arial", 10, "bold"), bg="white", fg="#333").pack(anchor="w", padx=50)
-        entry = tk.Entry(window, font=("Arial", 12), bg="#f0f0f0", relief="sunken", show="*" if is_password else "")
-        entry.pack(fill="x", padx=50, pady=(5, 15), ipady=5)
-        return entry
+        finally: conn.close()
 
     def load_assets(self):
         try:
             self.bg_img = ImageTk.PhotoImage(Image.open("static/bg.png").resize((1280, 720), Image.Resampling.LANCZOS))
             self.logo_img = ImageTk.PhotoImage(Image.open("static/Title.png").resize((610, 280)))
             self.footer_img = ImageTk.PhotoImage(Image.open("static/footer.png").resize((1580, 130)))
-        except Exception as e:
-            print(f"Error loading images: {e}")
+        except: pass
 
-    def setup_ui(self):
+    def setup_landing_ui(self):
         self.canvas = tk.Canvas(self.root, width=1280, height=720, highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
+
 
         if hasattr(self, 'bg_img'): self.canvas.create_image(0, 0, image=self.bg_img, anchor="nw")
         if hasattr(self, 'logo_img'): self.canvas.create_image(640, 230, image=self.logo_img, anchor="center")
         if hasattr(self, 'footer_img'): self.canvas.create_image(640, 655, image=self.footer_img, anchor="center")
 
+
         style = {"font": ("Montserrat", 12, "bold"), "fg": "white", "bd": 0, "relief": "solid", "width": 20, "height": 2, "cursor": "hand2"}
-        self.btn_admin = tk.Button(self.root, text="ACES COMELEC", bg="#333", activebackground="#444", command=self.open_admin_login, **style)
-        self.btn_member = tk.Button(self.root, text="ACES MEMBER", bg="#771E1E", activebackground="#B42424", command=self.open_member_login, **style)
+        
+        self.btn_admin = tk.Button(self.root, text="ACES COMELEC", bg="#333", activebackground="#444", 
+                                   command=lambda: self.login_modal("admin"), **style)
+        
+        self.btn_member = tk.Button(self.root, text="ACES MEMBER", bg="#771E1E", activebackground="#B42424", 
+                                    command=lambda: self.login_modal("member"), **style)
+
 
         self.canvas.create_window(520, 420, window=self.btn_admin)
         self.canvas.create_window(760, 420, window=self.btn_member)
 
-    # --- ADMIN LOGIN ---
-    def open_admin_login(self):
-        self.login_win = tk.Toplevel(self.root)
-        self.login_win.configure(bg="white"); self.login_win.grab_set()
-        self.center_window(self.login_win, 400, 450)
+    def login_modal(self, role):
+        mod = tk.Toplevel(self.root); mod.configure(bg="white"); mod.grab_set()
+        self.center_window(mod, 400, 500)
+        
+        title = "COMELEC LOGIN" if role == "admin" else "MEMBER LOGIN"
+        tk.Label(mod, text=title, font=self.fonts["h1"], bg="white", fg="#333").pack(pady=(40, 10))
+        
+        u_ent = self.create_input(mod, "Username / Student ID")
+        p_ent = self.create_input(mod, "Password", True)
+        u_ent.focus_set()
 
-        tk.Label(self.login_win, text="COMELEC LOGIN", font=("Montserrat", 20, "bold"), bg="white", fg="#333").pack(pady=(40, 10))
-        self.entry_user = self.create_input(self.login_win, "Username")
-        self.entry_pass = self.create_input(self.login_win, "Password", is_password=True)
-        tk.Button(self.login_win, text="LOGIN", font=("Montserrat", 11, "bold"), bg="#771E1E", fg="white", relief="flat", command=self.validate_admin_login).pack(fill="x", padx=50, ipady=5)
-
-    def validate_admin_login(self):
-        # ADMIN
-        if self.entry_user.get() == "jbh" and self.entry_pass.get() == "admin$2025":
-            self.login_win.destroy()
-            self.open_admin_dashboard()
-        else:
-            messagebox.showerror("Error", "Invalid Admin Credentials")
-
-    # MEMBER
-    def open_member_login(self):
-        self.member_win = tk.Toplevel(self.root)
-        self.member_win.configure(bg="white"); self.member_win.grab_set()
-        self.center_window(self.member_win, 400, 450)
-
-        tk.Label(self.member_win, text="ACES MEMBER LOGIN", font=("Montserrat", 20, "bold"), bg="white", fg="#333").pack(pady=(30, 10))
-        self.entry_voter_id = self.create_input(self.member_win, "Student Number")
-        self.entry_voter_pass = self.create_input(self.member_win, "Password", is_password=True)
-
-        tk.Button(self.member_win, text="LOGIN", font=("Montserrat", 11, "bold"), bg="#771E1E", fg="white", relief="flat", command=self.validate_member_login).pack(fill="x", padx=50, ipady=5)
-        tk.Button(self.member_win, text="REGISTER", font=("Montserrat", 11, "bold"), bg="#202020", fg="white", relief="flat", command=self.open_register_window).pack(fill="x", padx=50, ipady=5, pady=10)
-
-    def validate_member_login(self):
-        student_id = self.entry_voter_id.get().strip()
-        password = self.entry_voter_pass.get().strip()
-
-        conn = self.create_connection()
-        if not conn: return
-
-        try:
-            cursor = conn.cursor()
-            cursor.execute("SELECT * FROM voters WHERE student_id=? AND password=?", (student_id, password))
-            user = cursor.fetchone()
-
-            if user:
-                self.current_voter_id = user['id']
-                self.current_voter_name = user['name']
-                self.member_win.destroy()
-                self.open_voting_dashboard()
+        def sub(e=None):
+            u, p = u_ent.get().strip(), p_ent.get().strip()
+            if role == "admin" and u=="admin" and p=="admin":
+                mod.destroy(); self.launch_dash("admin")
             else:
-                messagebox.showerror("Login Failed", "Invalid Student ID or Password")
-        except sqlite3.Error as e:
-            messagebox.showerror("Error", str(e))
-        finally:
-            conn.close()
+                conn=self.create_connection(); res=conn.cursor().execute("SELECT * FROM users WHERE student_id=? AND password_hash=?", (u, self.hash_password(p))).fetchone()
+                conn.close()
+                if res and res['is_approved']: 
+                    self.current_user=dict(res); mod.destroy(); self.launch_dash("member")
+                elif res: messagebox.showwarning("Pending", "Account pending admin approval.")
+                else: messagebox.showerror("Error", "Invalid credentials")
 
-    # REGISTRAION
-    def open_register_window(self):
-        try: self.member_win.destroy()
-        except: pass
+        col = self.colors["secondary"] if role == "admin" else self.colors["primary"]
+        self.create_btn(mod, "LOGIN", sub, col)
+        mod.bind('<Return>', sub)
+        if role == "member": tk.Button(mod, text="Create Account", bg="white", fg="#555", bd=0, cursor="hand2", command=lambda: [mod.destroy(), self.register_modal()]).pack()
+
+    def register_modal(self):
+        mod = tk.Toplevel(self.root); mod.configure(bg="white"); mod.grab_set()
+        self.center_window(mod, 400, 600)
         
-        self.reg_win = tk.Toplevel(self.root)
-        self.reg_win.configure(bg="white"); self.reg_win.grab_set()
-        self.center_window(self.reg_win, 400, 600)
-
-        tk.Label(self.reg_win, text="CREATE ACCOUNT", font=("Montserrat", 18, "bold"), bg="white", fg="#333").pack(pady=(30, 5))
+        tk.Label(mod, text="CREATE ACCOUNT", font=self.fonts["h1"], bg="white").pack(pady=20)
         
-        self.reg_name = self.create_input(self.reg_win, "Full Name")
-        self.reg_id = self.create_input(self.reg_win, "Student ID")
-        self.reg_year = self.create_input(self.reg_win, "Year & Section")
-        self.reg_pass = self.create_input(self.reg_win, "Password", True)
-        self.reg_confirm_pass = self.create_input(self.reg_win, "Confirm Password", True)
+        ents = {}
+        for x in ["Full Name", "Student ID", "Section", "Password", "Confirm"]:
+            ents[x] = self.create_input(mod, x, "Password" in x or "Confirm" in x)
 
-        tk.Button(self.reg_win, text="REGISTER", font=("Montserrat", 11, "bold"), bg="#771E1E", fg="white", relief="flat", command=self.submit_registration).pack(fill="x", padx=40, pady=20, ipady=5)
-        tk.Button(self.reg_win, text="Return to Login", bg="white", fg="#555", bd=0, command=self.return_to_login).pack()
+        def save():
+            if ents["Password"].get() != ents["Confirm"].get(): return messagebox.showerror("Error", "Passwords do not match")
+            try:
+                conn=self.create_connection()
+                conn.cursor().execute("INSERT INTO users (name, student_id, section, password_hash) VALUES (?,?,?,?)", 
+                    (ents["Full Name"].get(), ents["Student ID"].get(), ents["Section"].get(), self.hash_password(ents["Password"].get())))
+                conn.commit(); conn.close(); mod.destroy(); messagebox.showinfo("Success", "Registered! Please wait for approval.")
+            except: messagebox.showerror("Error", "ID already exists")
 
-    def return_to_login(self):
-        self.reg_win.destroy()
-        self.open_member_login()
+        self.create_btn(mod, "REGISTER", save, self.colors["primary"])
 
-    def submit_registration(self):
-        name = self.reg_name.get()
-        sid = self.reg_id.get()
-        sec = self.reg_year.get()
-        pwd = self.reg_pass.get()
-        confirm = self.reg_confirm_pass.get()
-
-        if not all([name, sid, sec, pwd]):
-            messagebox.showwarning("Error", "All fields are required")
-            return
-        if pwd != confirm:
-            messagebox.showwarning("Error", "Passwords do not match")
-            return
-
-        conn = self.create_connection()
-        try:
-            cursor = conn.cursor()
-            cursor.execute("INSERT INTO voters (student_id, name, section, password) VALUES (?, ?, ?, ?)", 
-                           (sid, name, sec, pwd))
-            conn.commit()
-            messagebox.showinfo("Success", "Account Created Successfully!")
-            self.return_to_login()
-        except sqlite3.IntegrityError:
-            messagebox.showerror("Error", "Student ID already exists!")
-        finally:
-            conn.close()
-
-    # ADMIN
-    def open_admin_dashboard(self):
+    def launch_dash(self, role):
+        self.root.withdraw()
         self.dash = tk.Toplevel(self.root)
-        self.dash.title("Votify - ACES COMELEC")
-        self.dash.configure(bg="white")
-        self.center_window(self.dash, 780, 520)
-
-        tk.Label(self.dash, text="ACES COMELEC Dashboard", font=("Arial", 20, "bold"), bg="#111010", fg="white", pady=10).pack(fill="x")
-        nav = tk.Frame(self.dash, bg="#333"); nav.pack(fill="x")
+        self.dash.protocol("WM_DELETE_WINDOW", lambda: (self.dash.destroy(), self.root.deiconify()))
+        self.center_window(self.dash, 1280, 720)
+        self.dash.title("Votify Dashboard")
         
-        def nav_btn(txt, cmd, bg, active):
-            tk.Button(nav, text=txt, command=cmd, bg=bg, activebackground=active, fg="white", bd=0, font=("Arial", 10, "bold"), padx=20, pady=10).pack(side="left")
+        side = tk.Frame(self.dash, bg=self.colors["secondary"], width=250); side.pack(side="left", fill="y"); side.pack_propagate(False)
+        tk.Label(side, text="VOTIFY", font=("Montserrat", 20, "bold"), bg=self.colors["secondary"], fg="white").pack(pady=30)
+        
+        content = tk.Frame(self.dash, bg="white"); content.pack(side="right", fill="both", expand=True)
+
+        def nav(txt, cmd):
+            tk.Button(side, text=f"  {txt}", font=("Arial", 11), bg=self.colors["secondary"], fg="#ddd", 
+                      activebackground="#444", activeforeground="white", bd=0, anchor="w", padx=20, command=cmd).pack(fill="x", pady=2, ipady=10)
+
+        if role == "admin":
+            nav("Survey Manager", lambda: self.admin_surveys(content))
+            nav("User Verification", lambda: self.admin_users(content))
+            nav("Analytics", lambda: self.admin_analytics(content))
+            self.admin_surveys(content)
+        else:
+            nav("Active Surveys", lambda: self.mem_lobby(content))
+            nav("History", lambda: self.mem_history(content))
+            self.mem_lobby(content)
+
+        tk.Button(side, text="LOGOUT", bg=self.colors["danger"], fg="white", bd=0, font=("Arial", 11, "bold"), 
+                  command=lambda: (self.dash.destroy(), self.root.deiconify())).pack(side="bottom", fill="x", ipady=15)
+
+    def clear(self, f):
+        for w in f.winfo_children(): w.destroy()
+
+    def center_window(self, win, w, h):
+        x = (self.root.winfo_screenwidth()//2) - (w//2)
+        y = (self.root.winfo_screenheight()//2) - (h//2)
+        win.geometry(f"{w}x{h}+{x}+{y}")
+
+    def scroll_area(self, parent):
+        canvas = tk.Canvas(parent, bg="white", highlightthickness=0)
+        scroll = tk.Scrollbar(parent, command=canvas.yview)
+        frame = tk.Frame(canvas, bg="white")
+        canvas.configure(yscrollcommand=scroll.set)
+        canvas.pack(side="left", fill="both", expand=True); scroll.pack(side="right", fill="y")
+        window = canvas.create_window((0,0), window=frame, anchor="nw")
+        
+        def rs(e): canvas.itemconfig(window, width=e.width)
+        def cf(e): canvas.configure(scrollregion=canvas.bbox("all"))
+        canvas.bind("<Configure>", rs); frame.bind("<Configure>", cf)
+        
+        def wheel(e): canvas.yview_scroll(int(-1*(e.delta/120)), "units")
+        canvas.bind('<Enter>', lambda e: canvas.bind_all("<MouseWheel>", wheel))
+        canvas.bind('<Leave>', lambda e: canvas.unbind_all("<MouseWheel>"))
+        return frame
+
+    def admin_surveys(self, parent):
+        self.clear(parent)
+        tk.Label(parent, text="Survey Manager", font=self.fonts["h1"], bg="white").pack(pady=20, padx=30, anchor="w")
+        
+        bar = tk.Frame(parent, bg="#f9f9f9", padx=20, pady=10); bar.pack(fill="x", padx=30)
+        tk.Button(bar, text="+ Create New Survey", bg=self.colors["success"], fg="white", font=("bold"), bd=0, padx=15, pady=5,
+                  command=lambda: self.create_survey_mod(parent)).pack(side="left")
+
+        scroll = self.scroll_area(parent)
+        conn = self.create_connection(); rows = conn.cursor().execute("SELECT * FROM surveys ORDER BY id DESC").fetchall(); conn.close()
+
+        for s in rows:
+            card = tk.Frame(scroll, bg="#f9f9f9", padx=20, pady=15, relief="solid", bd=1)
+            card.pack(fill="x", padx=30, pady=10)
             
-        nav_btn("MANAGE CANDIDATES", self.view_candidates, "#7a0505", "#b62f2f")
-        nav_btn("MANAGE VOTERS", self.view_voters, "#b83434", "#945A5A")
-        nav_btn("VIEW RESULTS", self.view_results, "#6B6B6B", "#B9B9B9")
+            tk.Label(card, text=s['title'], font=self.fonts["h3"], bg="#f9f9f9").pack(side="left")
+            status = "🟢 Active" if s['is_active'] else "⚫ Closed"
+            tk.Label(card, text=status, font=self.fonts["small"], fg="#555", bg="#f9f9f9").pack(side="left", padx=20)
+            
+            tk.Button(card, text="Edit Questions", bg=self.colors["secondary"], fg="white", bd=0, padx=10,
+                      command=lambda sid=s['id']: self.admin_edit_qs(parent, sid)).pack(side="right")
+            
+            def toggle(sid=s['id']):
+                c=self.create_connection(); c.cursor().execute("UPDATE surveys SET is_active = NOT is_active WHERE id=?", (sid,)); c.commit(); c.close()
+                self.admin_surveys(parent)
+            tk.Button(card, text="Toggle", bg="#ddd", bd=0, padx=10, command=toggle).pack(side="right", padx=5)
 
-        self.main_frame = tk.Frame(self.dash)
-        self.main_frame.pack(fill="both", expand=True)
-        self.view_candidates()
+    def create_survey_mod(self, parent):
+        mod = tk.Toplevel(self.root); mod.configure(bg="white"); mod.grab_set()
+        self.center_window(mod, 400, 200)
+        tk.Label(mod, text="New Survey Title", font=self.fonts["h3"], bg="white").pack(pady=20)
+        e = tk.Entry(mod, font=self.fonts["body"], relief="solid", bd=1); e.pack(ipadx=10, ipady=5, fill="x", padx=30)
+        def save(x=None):
+            if e.get(): 
+                conn=self.create_connection(); conn.cursor().execute("INSERT INTO surveys (title) VALUES (?)", (e.get(),)); conn.commit(); conn.close(); mod.destroy(); self.admin_surveys(parent)
+        tk.Button(mod, text="Create", bg=self.colors["success"], fg="white", bd=0, command=save).pack(pady=15, ipadx=20, ipady=5)
 
-    def clear_frame(self):
-        for w in self.main_frame.winfo_children(): w.destroy()
-
-    # ADMIN PANEL-CANDIATE CRUD 
-    def view_candidates(self):
-        self.clear_frame()
-        frame = tk.Frame(self.main_frame, bg="#ddeeff", pady=15, padx=20); frame.pack(fill="x")
+    def admin_edit_qs(self, parent, sid):
+        self.clear(parent)
+        tk.Button(parent, text="← Back to Surveys", bg="#eee", bd=0, command=lambda: self.admin_surveys(parent)).pack(anchor="w", padx=30, pady=10)
         
-        tk.Label(frame, text="Name:", bg="#ddeeff").pack(side="left")
-        self.ent_c_name = tk.Entry(frame, width=20); self.ent_c_name.pack(side="left", padx=5)
+        conn = self.create_connection(); t = conn.cursor().execute("SELECT title FROM surveys WHERE id=?", (sid,)).fetchone()[0]
+        tk.Label(parent, text=f"Edit: {t}", font=self.fonts["h2"], bg="white").pack(padx=30, anchor="w")
         
-        #positions1
-        tk.Label(frame, text="Position:", bg="#ddeeff").pack(side="left")
-        self.var_pos = tk.StringVar(self.dash, "President")
-        tk.OptionMenu(frame, self.var_pos, 
-                      "President", 
-                      "VP-Internal", 
-                      "VP-External",
-                      "Secretary", 
-                      "Finance Executive", 
-                      "Auditor"
-        ).pack(side="left", padx=5)
+        tk.Button(parent, text="+ Add Question", bg=self.colors["primary"], fg="white", font=("bold"), bd=0, padx=15, pady=5, 
+                  command=lambda: self.qs_modal(sid, None, parent)).pack(padx=30, anchor="w", pady=10)
+
+        scroll = self.scroll_area(parent)
+        qs = conn.cursor().execute("SELECT * FROM questions WHERE survey_id=?", (sid,)).fetchall(); conn.close()
         
-        tk.Label(frame, text="Year Lvl:", bg="#ddeeff").pack(side="left")
-        self.ent_c_party = tk.Entry(frame, width=15); self.ent_c_party.pack(side="left", padx=5)
+        for i, q in enumerate(qs, 1):
+            c = tk.Frame(scroll, bg="white", padx=20, pady=15, relief="solid", bd=1); c.pack(fill="x", padx=30, pady=10)
+            tk.Label(c, text=f"Q{i}. {q['question_text']} ({q['question_type']})", font=self.fonts["h3"], bg="white").pack(side="left")
+            tk.Button(c, text="Delete", fg="red", bg="white", bd=0, command=lambda qid=q['id']: self.del_q(qid, sid, parent)).pack(side="right")
 
-        btn_frame = tk.Frame(self.main_frame, bg="white", pady=10, padx=20); btn_frame.pack(fill="x")
-        tk.Button(btn_frame, text="Add Candidate", bg="#128b6d", fg="white", command=self.add_cand).pack(side="left")
-        tk.Button(btn_frame, text="Remove Selected", bg="#861a0e", fg="white", command=self.del_cand).pack(side="left", padx=10)
+    def del_q(self, qid, sid, parent):
+        if messagebox.askyesno("Confirm", "Delete?"):
+            conn=self.create_connection(); conn.cursor().execute("DELETE FROM questions WHERE id=?", (qid,)); conn.commit(); conn.close()
+            self.admin_edit_qs(parent, sid)
 
-        # tAable
-        list_f = tk.Frame(self.main_frame, padx=20, pady=10); list_f.pack(fill="both", expand=True)
-        self.cand_list = tk.Listbox(list_f, font=("Courier", 10)); self.cand_list.pack(fill="both", expand=True)
-        self.refresh_candidate_list()
-
-    def refresh_candidate_list(self):
-        self.cand_list.delete(0, tk.END)
-        self.cand_list.insert(tk.END, f"{'ID':<5} | {'NAME':<25} | {'POSITION':<15} | {'YEAR'}")
-        self.cand_list.insert(tk.END, "-"*60)
+    def qs_modal(self, sid, qd, p_ui):
+        mod = tk.Toplevel(self.root); mod.grab_set(); self.center_window(mod, 500, 600)
+        tk.Label(mod, text="Add Question", font=self.fonts["h2"]).pack(pady=15)
         
-        conn = self.create_connection()
-        if not conn: return
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM candidates")
-        for row in cursor.fetchall():
-            self.cand_list.insert(tk.END, f"{row['id']:<5} | {row['name']:<25} | {row['position']:<15} | {row['year_level']}")
-        conn.close()
+        f = tk.Frame(mod, padx=30); f.pack(fill="both", expand=True)
+        tk.Label(f, text="Question Text:", font=("bold")).pack(anchor="w")
+        q_ent = tk.Entry(f, width=50); q_ent.pack(pady=5)
+        
+        tk.Label(f, text="Type:", font=("bold")).pack(anchor="w")
+        tv = tk.StringVar(value="radio"); tk.OptionMenu(f, tv, "radio", "checkbox", "text").pack(anchor="w", pady=5)
 
-    def add_cand(self):
-        name = self.ent_c_name.get()
-        pos = self.var_pos.get()
-        year = self.ent_c_party.get()
+        opt_f = tk.Frame(f); opt_f.pack(fill="both", expand=True)
+        opts = []
 
-        if name and year:
-            conn = self.create_connection()
-            cursor = conn.cursor()
-            cursor.execute("INSERT INTO candidates (name, position, year_level) VALUES (?, ?, ?)", (name, pos, year))
-            conn.commit()
+        def add(v=""):
+            r = tk.Frame(opt_f); r.pack(fill="x", pady=2)
+            e = tk.Entry(r, relief="solid", bd=1); e.pack(side="left", fill="x", expand=True, ipady=3); e.insert(0, v)
+            tk.Button(r, text="x", fg="red", bd=0, command=lambda: (r.destroy(), opts.remove(e))).pack(side="right")
+            opts.append(e)
+
+        tk.Button(f, text="+ Option", command=lambda: add("")).pack(anchor="w")
+        add()
+
+        def save():
+            if not q_ent.get(): return
+            conn=self.create_connection(); cur=conn.cursor()
+            cur.execute("INSERT INTO questions (survey_id, question_text, question_type) VALUES (?,?,?)", (sid, q_ent.get(), tv.get()))
+            qid = cur.lastrowid
+            if tv.get() != 'text':
+                for e in opts:
+                    if e.get(): cur.execute("INSERT INTO options (question_id, option_text) VALUES (?,?)", (qid, e.get()))
+            conn.commit(); conn.close(); mod.destroy(); self.admin_edit_qs(p_ui, sid)
+
+        tk.Button(mod, text="SAVE", bg=self.colors["primary"], fg="white", width=20, command=save).pack(pady=20)
+
+    def admin_users(self, parent):
+        self.clear(parent)
+        tk.Label(parent, text="User Management", font=self.fonts["h1"], bg="white").pack(pady=20, padx=30, anchor="w")
+        
+        bar = tk.Frame(parent, bg="white", padx=30); bar.pack(fill="x", pady=10)
+        def act(a):
+            sel = tree.selection()
+            if not sel: return
+            uid = tree.item(sel[0])['values'][0]
+            conn=self.create_connection()
+            if a=="app": conn.cursor().execute("UPDATE users SET is_approved=1 WHERE id=?", (uid,))
+            else: conn.cursor().execute("DELETE FROM users WHERE id=?", (uid,))
+            conn.commit(); conn.close(); load()
+
+        tk.Button(bar, text="✅ Approve", bg=self.colors["success"], fg="white", font=("bold"), bd=0, padx=15, command=lambda: act("app")).pack(side="left", padx=5)
+        tk.Button(bar, text="❌ Delete/Reject", bg=self.colors["danger"], fg="white", font=("bold"), bd=0, padx=15, command=lambda: act("del")).pack(side="left", padx=5)
+
+        f = tk.Frame(parent, padx=30); f.pack(fill="both", expand=True)
+        tree = ttk.Treeview(f, columns=("ID", "Name", "ID No", "Section", "Status"), show="headings")
+        for c in ("ID", "Name", "ID No", "Section", "Status"): tree.heading(c, text=c)
+        tree.column("ID", width=50); tree.pack(fill="both", expand=True)
+
+        def load():
+            for i in tree.get_children(): tree.delete(i)
+            conn=self.create_connection(); cur=conn.cursor()
+            for u in cur.execute("SELECT * FROM users"):
+                s = "✅ Active" if u['is_approved'] else "⏳ Pending"
+                tree.insert("", "end", values=(u['id'], u['name'], u['student_id'], u['section'], s))
             conn.close()
-            self.refresh_candidate_list()
-            self.ent_c_name.delete(0, tk.END)
-            self.ent_c_party.delete(0, tk.END)
+        load()
 
-    def del_cand(self):
-        selection = self.cand_list.curselection()
-        if not selection or selection[0] < 2: return
+    def admin_analytics(self, parent):
+        self.clear(parent)
+        tk.Label(parent, text="Analytics Dashboard", font=self.fonts["h1"], bg="white").pack(pady=20, padx=30, anchor="w")
+        scroll = self.scroll_area(parent)
+        conn=self.create_connection(); rows=conn.cursor().execute("SELECT * FROM surveys").fetchall(); conn.close()
+        for s in rows:
+            c = tk.Frame(scroll, bg="#f9f9f9", padx=20, pady=15, relief="solid", bd=1); c.pack(fill="x", padx=30, pady=10)
+            tk.Label(c, text=s['title'], font=self.fonts["h3"], bg="#f9f9f9").pack(side="left")
+            tk.Button(c, text="View Report", bg=self.colors["secondary"], fg="white", bd=0, padx=15,
+                      command=lambda sid=s['id']: self.show_report(parent, sid)).pack(side="right")
+
+    def show_report(self, parent, sid):
+        self.clear(parent)
+        top = tk.Frame(parent, bg="white", height=60, padx=30); top.pack(fill="x")
+        tk.Button(top, text="← Back", bg="#eee", bd=0, command=lambda: self.admin_analytics(parent)).pack(side="left", pady=15)
         
-        row_text = self.cand_list.get(selection[0])
-        cand_id = row_text.split('|')[0].strip()
-        
-        conn = self.create_connection()
-        conn.cursor().execute("DELETE FROM candidates WHERE id=?", (cand_id,))
-        conn.commit()
-        conn.close()
-        self.refresh_candidate_list()
-
-    # ADMIN PANEL VOTER CRUD
-    def view_voters(self):
-        self.clear_frame()
-        frame = tk.Frame(self.main_frame, bg="#ddeeff", pady=15, padx=20); frame.pack(fill="x")
-        tk.Label(frame, text="Student Number:", bg="#ddeeff").pack(side="left")
-        self.ent_v_id_admin = tk.Entry(frame, width=25); self.ent_v_id_admin.pack(side="left", padx=5)
-
-        btn_frame = tk.Frame(self.main_frame, bg="white", pady=10, padx=20); btn_frame.pack(fill="x")
-        tk.Button(btn_frame, text="Register Voter", bg="#128b6d", fg="white", command=self.open_register_window).pack(side="left")
-        tk.Button(btn_frame, text="Delete Selected", bg="#861a0e", fg="white", command=self.del_voter).pack(side="left", padx=10)
-
-        list_f = tk.Frame(self.main_frame, padx=20, pady=10); list_f.pack(fill="both", expand=True)
-        self.voter_list = tk.Listbox(list_f, font=("Courier", 10)); self.voter_list.pack(fill="both", expand=True)
-        self.refresh_voter_list()
-
-    def refresh_voter_list(self):
-        self.voter_list.delete(0, tk.END)
-        self.voter_list.insert(tk.END, f"{'ID':<5} | {'STUDENT ID':<20} | {'NAME':<20} | {'STATUS'}")
-        self.voter_list.insert(tk.END, "-"*70)
-        
-        conn = self.create_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM voters")
-        for row in cursor.fetchall():
-            status = "VOTED" if row['has_voted'] else "Not Voted"
-            self.voter_list.insert(tk.END, f"{row['id']:<5} | {row['student_id']:<20} | {row['name']:<20} | {status}")
-        conn.close()
-
-    def del_voter(self):
-        selection = self.voter_list.curselection()
-        if not selection or selection[0] < 2: return
-        
-        row_text = self.voter_list.get(selection[0])
-        voter_db_id = row_text.split('|')[0].strip()
-        
-        conn = self.create_connection()
-        conn.cursor().execute("DELETE FROM voters WHERE id=?", (voter_db_id,))
-        conn.commit()
-        conn.close()
-        self.refresh_voter_list()
-
-    def view_results(self):
-        self.clear_frame()
-        tk.Label(self.main_frame, text="ELECTION TALLY", font=("Arial", 16, "bold"), pady=20).pack()
-        
-        list_f = tk.Frame(self.main_frame, padx=50); list_f.pack(fill="both", expand=True)
-        res_list = tk.Listbox(list_f, font=("Courier", 12))
-        res_list.pack(fill="both", expand=True)
-        
-        conn = self.create_connection()
-        cursor = conn.cursor()
-        
-        # QUERY FOR COUNTING
-        cursor.execute("SELECT candidates.name, candidates.position, COUNT(votes.id) as count FROM candidates LEFT JOIN votes ON candidates.id = votes.candidate_id GROUP BY candidates.id")
-        
-        for row in cursor.fetchall():
-            res_list.insert(tk.END, f"{row['position']}: {row['name']} - {row['count']} Votes")
-        conn.close()
-
-
-    # MEMBER DASHBOARD
-    def open_voting_dashboard(self):
-        self.dash = tk.Toplevel(self.root)
-        self.dash.title("ACES MEMBER DASHBOARD")
-        self.dash.configure(bg="white")
-        self.center_window(self.dash, 900, 600)
-
-        tk.Label(self.dash, text="ACES MEMBER PORTAL", font=("Montserrat", 18, "bold"), bg="#771E1E", fg="white", pady=15).pack(fill="x")
-        nav = tk.Frame(self.dash, bg="#333"); nav.pack(fill="x")
-
-        def nav_btn(txt, cmd):
-            tk.Button(nav, text=txt, command=cmd, bg="#333", fg="white", bd=0, font=("Arial", 10, "bold"), padx=30, pady=10, activebackground="#555").pack(side="left")
-
-        nav_btn("VIEW MY PROFILE", self.view_profile)
-        nav_btn("CAST VOTE", self.view_vote)
-
-        self.main_frame = tk.Frame(self.dash, bg="white")
-        self.main_frame.pack(fill="both", expand=True, padx=20, pady=20)
-        self.view_profile()
-
-    def view_profile(self):
-        self.clear_frame()
-        tk.Label(self.main_frame, text="STUDENT PROFILE", font=("Arial", 16, "bold"), fg="#771E1E", bg="white").pack(anchor="w", pady=(0, 20))
-
-        conn = self.create_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM voters WHERE id=?", (self.current_voter_id,))
-        user = cursor.fetchone()
-        conn.close()
-
-        status = "VOTED" if user['has_voted'] else "NOT VOTED"
-
-        card = tk.Frame(self.main_frame, bg="#f9f9f9", bd=1, relief="solid", padx=20, pady=20)
-        card.pack(fill="x")
-
-        details = [
-            ("Name:", user['name']),
-            ("Student ID:", user['student_id']),
-            ("Section:", user['section']),
-            ("Voting Status:", status)
-        ]
-
-        for label, value in details:
-            row = tk.Frame(card, bg="#f9f9f9")
-            row.pack(fill="x", pady=5)
-            tk.Label(row, text=label, font=("Arial", 10, "bold"), width=15, anchor="w", bg="#f9f9f9").pack(side="left")
-            tk.Label(row, text=value, font=("Arial", 10), bg="#f9f9f9", fg="#333").pack(side="left")
-
-    def view_vote(self):
-        self.clear_frame()
-        tk.Label(self.main_frame, text="OFFICIAL BALLOT", font=("Arial", 16, "bold"), fg="#771E1E", bg="white").pack(anchor="w", pady=(0, 10))
-
-        bar = tk.Frame(self.main_frame, bg="#ffdddd", pady=15, padx=15)
-        bar.pack(fill="x")
-
-        tk.Label(bar, text="Select Position:", bg="#ffdddd", font=("Arial", 10, "bold")).pack(side="left")
-        
-        #positions2
-        self.var_vote_pos = tk.StringVar(self.dash, "President")
-        opt = tk.OptionMenu(bar, self.var_vote_pos, 
-                            "President", 
-                            "VP-Internal", 
-                            "VP-External", 
-                            "Secretary",
-                            "Finance Executive",
-                            "Auditor"
-                            )
-        opt.pack(side="left", padx=15)
-        
-        self.var_vote_pos.trace("w", self.refresh_ballot_list)
-
-        tk.Button(bar, text="VOTE FOR SELECTED", bg="#128b6d", fg="white", font=("Arial", 10, "bold"), command=self.cast_vote).pack(side="right")
-
-        tk.Label(self.main_frame, text="Available Candidates:", font=("Arial", 10, "bold"), bg="white", pady=10).pack(anchor="w")
-        
-        list_f = tk.Frame(self.main_frame, bd=1, relief="solid")
-        list_f.pack(fill="both", expand=True)
-        
-        self.vote_list = tk.Listbox(list_f, font=("Courier", 11), borderwidth=0)
-        self.vote_list.pack(side="left", fill="both", expand=True)
-        
-        self.refresh_ballot_list()
-
-    def refresh_ballot_list(self, *args):
-        self.vote_list.delete(0, tk.END)
-        self.vote_list.insert(tk.END, f"{'CANDIDATE NAME':<30} | {'Year Level'}")
-        self.vote_list.insert(tk.END, "-"*60)
-        
-        position = self.var_vote_pos.get()
-        
-        conn = self.create_connection()
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM candidates WHERE position=?", (position,))
-        for row in cursor.fetchall():
-            self.vote_list.insert(tk.END, f"{row['name']:<30} | {row['year_level']}")
-        conn.close()
-
-    #Vote Casting
-    def cast_vote(self):
-        selection = self.vote_list.curselection()
-        if not selection or selection[0] < 2:
-            messagebox.showwarning("Error", "Select a valid candidate")
-            return
-
-        # get candidate name
-        row_text = self.vote_list.get(selection[0])
-        cand_name = row_text.split('|')[0].strip()
-        position = self.var_vote_pos.get()
-
-        conn = self.create_connection()
-        cursor = conn.cursor()
-        
-        # get cand id
-        cursor.execute("SELECT id FROM candidates WHERE name=? AND position=?", (cand_name, position))
-        cand_data = cursor.fetchone()
-        
-        if not cand_data: return
-
-        # verification for duplicates
-        cursor.execute("SELECT id FROM votes WHERE voter_id=? AND position=?", (self.current_voter_id, position))
-        if cursor.fetchone():
-            messagebox.showerror("Error", f"You have already voted for {position}!")
+        def export(fmt):
+            ext = ".pdf" if fmt=="pdf" else ".csv"
+            f = filedialog.asksaveasfilename(defaultextension=ext)
+            if not f: return
+            conn=self.create_connection(); cur=conn.cursor()
+            d = cur.execute("SELECT u.student_id, u.section, q.question_text, COALESCE(o.option_text, 'Text'), COALESCE(r.response_text, '') FROM responses r JOIN users u ON r.user_id=u.id JOIN questions q ON r.question_id=q.id LEFT JOIN options o ON r.option_id=o.id WHERE r.survey_id=?", (sid,)).fetchall()
             conn.close()
-            return
+            if fmt=="csv":
+                with open(f, 'w', newline='', encoding='utf-8') as cf:
+                    w = csv.writer(cf); w.writerow(["ID", "Section", "Question", "Choice", "Text"]); w.writerows(d)
+            elif fmt=="pdf" and HAS_PDF:
+                c = pdf_canvas.Canvas(f, pagesize=letter); y=750
+                c.setFont("Helvetica-Bold", 16); c.drawString(50, y, "Report"); y-=40; c.setFont("Helvetica", 10)
+                for r in d:
+                    if y<50: c.showPage(); y=750
+                    c.drawString(50, y, f"{r[0]} | {r[2]} -> {r[3]} {r[4]}"); y-=15
+                c.save()
+            messagebox.showinfo("Export", "Saved!")
 
-        # cast
-        try:
-            cursor.execute("INSERT INTO votes (voter_id, candidate_id, position) VALUES (?, ?, ?)", 
-                           (self.current_voter_id, cand_data['id'], position))
+        tk.Button(top, text="PDF Export", bg="#e74c3c", fg="white", command=lambda: export("pdf")).pack(side="right", padx=5)
+        tk.Button(top, text="CSV Export", bg="#27ae60", fg="white", command=lambda: export("csv")).pack(side="right", padx=5)
 
-            cursor.execute("UPDATE voters SET has_voted=1 WHERE id=?", (self.current_voter_id,))
-            conn.commit()
-            messagebox.showinfo("Success", f"Vote cast for {cand_name}!")
-        except Exception as e:
-            messagebox.showerror("Error", str(e))
-        finally:
-            conn.close()
+        nb = ttk.Notebook(parent); nb.pack(fill="both", expand=True, padx=30, pady=20)
+        t1 = tk.Frame(nb, bg="white"); nb.add(t1, text="Overall")
+        
+        scroll = self.scroll_area(t1)
+        conn=self.create_connection(); cur=conn.cursor()
+        qs = cur.execute("SELECT * FROM questions WHERE survey_id=?", (sid,)).fetchall()
+        
+        for q in qs:
+            f = tk.LabelFrame(scroll, text=q['question_text'], font=self.fonts["h3"], bg="white", padx=20, pady=15)
+            f.pack(fill="x", padx=20, pady=10)
+            if q['question_type'] != 'text':
+                opts = cur.execute("SELECT * FROM options WHERE question_id=?", (q['id'],)).fetchall()
+                total = cur.execute("SELECT COUNT(*) FROM responses WHERE question_id=?", (q['id'],)).fetchone()[0]
+                for idx, o in enumerate(opts):
+                    c = cur.execute("SELECT COUNT(*) FROM responses WHERE option_id=?", (o['id'],)).fetchone()[0]
+                    pct = (c/total*100) if total else 0
+                    r = tk.Frame(f, bg="white"); r.pack(fill="x", pady=5)
+                    tk.Label(r, text=o['option_text'], width=20, anchor="w", bg="white").pack(side="left")
+                    can = tk.Canvas(r, height=15, bg="#eee", highlightthickness=0); can.pack(side="left", fill="x", expand=True, padx=10)
+                    if pct>0: can.create_rectangle(0,0, pct*5, 15, fill=self.colors["charts"][idx%5], width=0)
+                    tk.Label(r, text=f"{int(pct)}%", bg="white").pack(side="right")
+        conn.close()
+
+    def mem_lobby(self, parent):
+        self.clear(parent)
+        tk.Label(parent, text="Surveys", font=self.fonts["h1"], bg="white").pack(pady=20, padx=30, anchor="w")
+        scroll = self.scroll_area(parent)
+        conn=self.create_connection(); rows=conn.cursor().execute("SELECT * FROM surveys WHERE is_active=1").fetchall(); conn.close()
+        for s in rows:
+            c = tk.Frame(scroll, bg="#f9f9f9", padx=20, pady=20, relief="solid", bd=1); c.pack(fill="x", padx=30, pady=10)
+            tk.Label(c, text=s['title'], font=self.fonts["h2"], bg="#f9f9f9").pack(side="left")
+            taken = self.create_connection().cursor().execute("SELECT id FROM responses WHERE user_id=? AND survey_id=?", (self.current_user['id'], s['id'])).fetchone()
+            if taken: tk.Label(c, text="Done ✅", fg="green", bg="#f9f9f9", font=("bold")).pack(side="right")
+            else: tk.Button(c, text="Start", bg=self.colors["primary"], fg="white", bd=0, padx=15, command=lambda sid=s['id']: self.mem_take(parent, sid)).pack(side="right")
+
+    def mem_take(self, parent, sid):
+        self.clear(parent)
+        conn=self.create_connection(); cur=conn.cursor()
+        t = cur.execute("SELECT title FROM surveys WHERE id=?", (sid,)).fetchone()[0]
+        qs = cur.execute("SELECT * FROM questions WHERE survey_id=?", (sid,)).fetchall()
+        tk.Label(parent, text=t, font=self.fonts["h1"], bg="white", fg=self.colors["primary"]).pack(pady=20)
+        scroll = self.scroll_area(parent)
+        ans = {}
+        for i, q in enumerate(qs, 1):
+            f = tk.Frame(scroll, bg="white", pady=15); f.pack(fill="x", padx=50)
+            tk.Label(f, text=f"{i}. {q['question_text']}", font=self.fonts["h3"], bg="white").pack(anchor="w")
+            if q['question_type']=='text':
+                e=tk.Entry(f, bg="#fcfcfc", relief="solid", bd=1); e.pack(anchor="w", pady=5, fill="x", ipady=5); ans[q['id']]={'type':'t','w':e}
+            elif q['question_type']=='radio':
+                v=tk.IntVar(); opts=cur.execute("SELECT * FROM options WHERE question_id=?", (q['id'],)).fetchall()
+                for o in opts: tk.Radiobutton(f, text=o['option_text'], variable=v, value=o['id'], bg="white").pack(anchor="w")
+                ans[q['id']]={'type':'r','v':v}
+            elif q['question_type']=='checkbox':
+                c_vars=[]; opts=cur.execute("SELECT * FROM options WHERE question_id=?", (q['id'],)).fetchall()
+                for o in opts:
+                    cv=tk.IntVar(); tk.Checkbutton(f, text=o['option_text'], variable=cv, bg="white").pack(anchor="w")
+                    c_vars.append((o['id'],cv))
+                ans[q['id']]={'type':'c','v':c_vars}
+
+        def sub():
+            for qid, d in ans.items():
+                if d['type']=='t' and d['w'].get(): cur.execute("INSERT INTO responses (user_id, survey_id, question_id, response_text) VALUES (?,?,?,?)", (self.current_user['id'], sid, qid, d['w'].get()))
+                elif d['type']=='r' and d['v'].get(): cur.execute("INSERT INTO responses (user_id, survey_id, question_id, option_id) VALUES (?,?,?,?)", (self.current_user['id'], sid, qid, d['v'].get()))
+                elif d['type']=='c':
+                    for oid, cv in d['v']: 
+                        if cv.get(): cur.execute("INSERT INTO responses (user_id, survey_id, question_id, option_id) VALUES (?,?,?,?)", (self.current_user['id'], sid, qid, oid))
+            conn.commit(); conn.close(); messagebox.showinfo("Success", "Submitted!"); self.mem_lobby(parent)
+        self.create_btn(parent, "SUBMIT", sub, self.colors["success"])
+
+    def mem_history(self, parent):
+        self.clear(parent)
+        tk.Label(parent, text="History", font=self.fonts["h1"], bg="white").pack(pady=20, padx=30, anchor="w")
+        scroll = self.scroll_area(parent)
+        conn=self.create_connection()
+        rows = conn.cursor().execute("SELECT DISTINCT s.title FROM surveys s JOIN responses r ON s.id=r.survey_id WHERE r.user_id=?", (self.current_user['id'],)).fetchall()
+        for r in rows:
+            c = tk.Frame(scroll, bg="#f9f9f9", padx=20, pady=15, relief="solid", bd=1); c.pack(fill="x", padx=30, pady=5)
+            tk.Label(c, text=r['title'], font=self.fonts["h3"], bg="#f9f9f9").pack(side="left")
+            tk.Label(c, text="Completed", fg="green", bg="#f9f9f9").pack(side="right")
 
 if __name__ == "__main__":
     root = tk.Tk()
